@@ -253,6 +253,27 @@ async function processJarvisPatchText(rawText, onComplete) {
   return res;
 }
 
+async function writeJarvisReceipt(syncMod, res) {
+  try {
+    const payload = {
+      appliedAt: new Date().toISOString(),
+      format: res.format || 'patches',
+      added: res.added || 0,
+      updated: res.updated || 0,
+      deleted: res.deleted || 0,
+      discarded: res.discarded || 0,
+      skipped: res.skipped || 0,
+      actionsExecuted: res.actionsExecuted || 0,
+      actionsFailed: res.actionsFailed || 0,
+      totalChanges: res.totalChanges || 0,
+      actionLogs: Array.isArray(res.actionLogs) ? res.actionLogs : []
+    };
+    await syncMod.writeBlapSyncFile('crm_last_result.json', JSON.stringify(payload, null, 2), { promptIfMissing: false });
+  } catch (err) {
+    /* Recibo opcional: no debe bloquear el flujo principal */
+  }
+}
+
 export async function applyJarvisPatchFromBlap(feedbackEl, onComplete) {
   try {
     const syncMod = await import('../services/blap-sync-service.js');
@@ -267,6 +288,7 @@ export async function applyJarvisPatchFromBlap(feedbackEl, onComplete) {
     }
     const res = await processJarvisPatchText(fileRes.text, onComplete);
     await syncMod.archiveBlapSyncFile(syncMod.JARVIS_PATCH_FILENAME, fileRes);
+    await writeJarvisReceipt(syncMod, res);
     showModalFeedback(feedbackEl, 'Parche Jarvis aplicado: ' + formatPatchSummary(res) + ' (' + res.skipped + ' omitidos).', false);
   } catch (error) {
     showModalFeedback(feedbackEl, error && error.message ? error.message : 'Error al aplicar jarvis_crm_patch.json.', true);
@@ -346,6 +368,7 @@ export async function runSilentCapacitorAutoSync(onComplete) {
       forceBackup = Boolean(patchRes.forceBackup);
       campaignChanged = Boolean(patchRes.campaignChanged);
       await syncMod.archiveBlapSyncFile(syncMod.JARVIS_PATCH_FILENAME, patchFile);
+      await writeJarvisReceipt(syncMod, patchRes);
     }
 
     if (leadsAdded > 0 || patchChanges > 0 || forceBackup || campaignChanged) {

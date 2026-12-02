@@ -7,6 +7,7 @@ import { normalizeScore, normalizeContactMethod, normalizeRubro, isDuplicateNote
 import { getActiveCampaignId, setActiveCampaign, getCampaigns, mergeCampaigns, mergeTemplates } from './template-service.js';
 import { getInterestTagsCatalog, mergeInterestTagsCatalog } from './phase-engine.js';
 import { mergeChannelStats } from './channel-service.js';
+import { executeJarvisCommandQueue } from './jarvis-command-service.js';
 
 function formatPatchNoteDate(dateObj) {
   const pad = (n) => (n < 10 ? '0' + n : String(n));
@@ -223,21 +224,53 @@ export async function applyJarvisPatchPayload(rawText) {
     campaignChanged = true;
   }
 
+  const actionsList = parsed && Array.isArray(parsed.actions) ? parsed.actions : null;
+  let cmdStats = { executed: 0, failed: 0, added: 0, updated: 0, deleted: 0, forceBackup: false, campaignChanged: false, logs: [] };
+  if (actionsList && actionsList.length > 0) {
+    cmdStats = await executeJarvisCommandQueue(actionsList);
+    if (cmdStats.forceBackup) { forceBackup = true; }
+    if (cmdStats.campaignChanged) { campaignChanged = true; }
+  }
+
   const patchesList = Array.isArray(parsed)
     ? parsed
     : (parsed && Array.isArray(parsed.patches) ? parsed.patches : null);
 
   if (!patchesList && parsed && Array.isArray(parsed.leads)) {
     const res = await applyStandardBackupFormat(parsed);
-    return { ...res, forceBackup, campaignChanged };
+    return {
+      ...res,
+      added: res.added + cmdStats.added,
+      updated: res.updated + cmdStats.updated,
+      deleted: cmdStats.deleted,
+      actionsExecuted: cmdStats.executed,
+      actionsFailed: cmdStats.failed,
+      actionLogs: cmdStats.logs,
+      totalChanges: res.totalChanges + cmdStats.added + cmdStats.updated + cmdStats.deleted,
+      forceBackup,
+      campaignChanged
+    };
   }
 
-  if (!patchesList && forceBackup) {
-    return { format: 'patches', added: 0, updated: 0, skipped: 0, totalChanges: 0, forceBackup: true, campaignChanged };
+  if (!patchesList && (forceBackup || actionsList)) {
+    return {
+      format: actionsList ? 'actions' : 'patches',
+      added: cmdStats.added,
+      updated: cmdStats.updated,
+      deleted: cmdStats.deleted,
+      discarded: 0,
+      skipped: 0,
+      actionsExecuted: cmdStats.executed,
+      actionsFailed: cmdStats.failed,
+      actionLogs: cmdStats.logs,
+      totalChanges: cmdStats.added + cmdStats.updated + cmdStats.deleted,
+      forceBackup,
+      campaignChanged
+    };
   }
 
   if (!patchesList) {
-    throw new Error('Formato de parche no reconocido. Usa { leads: [...] } o { patches: [...] }.');
+    throw new Error('Formato de parche no reconocido. Usa { actions: [...] }, { patches: [...] } o { leads: [...] }.');
   }
 
   const leads = await getAllLeads();
@@ -301,11 +334,15 @@ export async function applyJarvisPatchPayload(rawText) {
 
   return {
     format: 'patches',
-    added: added,
-    updated: updated,
+    added: added + cmdStats.added,
+    updated: updated + cmdStats.updated,
+    deleted: cmdStats.deleted,
     discarded: discarded,
     skipped: skipped,
-    totalChanges: added + updated,
+    actionsExecuted: cmdStats.executed,
+    actionsFailed: cmdStats.failed,
+    actionLogs: cmdStats.logs,
+    totalChanges: added + updated + cmdStats.added + cmdStats.updated + cmdStats.deleted,
     forceBackup,
     campaignChanged
   };

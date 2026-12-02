@@ -1,4 +1,4 @@
-const CACHE_NAME = 'crm-prospeccion-v17';
+const CACHE_NAME = 'crm-prospeccion-v18';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -21,6 +21,7 @@ const ASSETS_TO_CACHE = [
   './scripts/services/bulk-parser.js',
   './scripts/services/dedupe-index-service.js',
   './scripts/services/blap-sync-service.js',
+  './scripts/services/jarvis-command-service.js',
   './scripts/services/jarvis-patch-service.js',
   './scripts/services/backup-service.js',
   './scripts/modules/dashboard-view.js',
