@@ -6,7 +6,7 @@ import {
   updateLeadSuggestedMessage, syncAllTagLabels, renameInterestTagAcrossLeads,
   removeInterestTagAcrossLeads, bulkAssignTagByStatuses, normalizePhone, normalizeInstagram
 } from './db-service.js';
-import { normalizeScore, normalizeContactMethod, normalizeRubro } from './lead-enrich-schema.js';
+import { normalizeScore, normalizeContactMethod, normalizeRubro, isDuplicateNote } from './lead-enrich-schema.js';
 import {
   getActiveCampaignId, setActiveCampaign, setCampaignStatus, createCampaign,
   addTemplate, updateTemplate, deleteTemplate
@@ -74,8 +74,81 @@ function resolveInterestTag(rawTag) {
   return { id: 'int_' + lower.replace(/[^a-z0-9]+/g, '_'), label: needle };
 }
 
+async function applyUpsertTagsAndNotes(leadId, cid, cmd, existingState) {
+  if (Array.isArray(cmd.interestTags)) {
+    const existingIds = new Set(existingState && Array.isArray(existingState.interestTags) ? existingState.interestTags.map((t) => t.id) : []);
+    for (let i = 0; i < cmd.interestTags.length; i += 1) {
+      const tagObj = resolveInterestTag(cmd.interestTags[i]);
+      if (tagObj && !existingIds.has(tagObj.id)) {
+        await toggleInterestTag(leadId, cid, tagObj);
+        existingIds.add(tagObj.id);
+      }
+    }
+  }
+  const notes = [];
+  if (cmd.note && String(cmd.note).trim()) { notes.push(String(cmd.note).trim()); }
+  if (Array.isArray(cmd.quickNotes)) {
+    cmd.quickNotes.forEach((n) => {
+      const txt = n && typeof n === 'object' ? n.text : n;
+      if (txt && String(txt).trim()) { notes.push(String(txt).trim()); }
+    });
+  }
+  const existingNotes = existingState && Array.isArray(existingState.quickNotes) ? existingState.quickNotes.slice() : [];
+  for (let i = 0; i < notes.length; i += 1) {
+    if (!isDuplicateNote(existingNotes, notes[i])) {
+      await addQuickNoteToLead(leadId, cid, notes[i]);
+      existingNotes.unshift({ text: notes[i] });
+    }
+  }
+}
+
 async function handleLeadAction(type, cmd, ctx) {
   const cid = cmd.campaignId ? String(cmd.campaignId) : getActiveCampaignId();
+
+  if (type === 'upsert_lead') {
+    const existing = findLead(cmd, ctx.lookup);
+    const rawBase = cmd.baseNotes !== undefined ? String(cmd.baseNotes) : (cmd.guion || cmd.script || '');
+    const rawMsg = cmd.suggestedMessage !== undefined ? String(cmd.suggestedMessage) : rawBase;
+    if (!existing) {
+      const res = await saveLead({
+        name: cmd.name || cmd.nombre || cmd.phone || cmd.instagram || 'Sin nombre',
+        phone: cmd.phone || cmd.telefono || '',
+        instagram: cmd.instagram || cmd.ig || '',
+        rubro: normalizeRubro(cmd.rubro),
+        stage: cmd.stage || 'nuevo',
+        score: normalizeScore(cmd.score),
+        contactMethod: normalizeContactMethod(cmd.contactMethod || cmd.contact_method),
+        baseNotes: rawBase || rawMsg,
+        suggestedMessage: rawMsg || rawBase,
+        campaignId: cid
+      });
+      if (cmd.reminderAt !== undefined || cmd.reminderReason !== undefined) {
+        await updateLeadReminder(res.id, cid, cmd.reminderAt || '', cmd.reminderReason || '');
+      }
+      await applyUpsertTagsAndNotes(res.id, cid, cmd, null);
+      ctx.needsReload = true;
+      return { leadId: res.id, added: 1 };
+    }
+    const cs = existing.campaignStates && existing.campaignStates[cid] ? existing.campaignStates[cid] : null;
+    if (cmd.stage || cmd.saleAmount !== undefined) {
+      await updateLeadCampaignStage(existing.id, cid, cmd.stage || (cs ? cs.stage : 'nuevo'), {
+        saleAmount: cmd.saleAmount, isMetaBot: cmd.isMetaBot
+      });
+    }
+    const patch = {};
+    if (cmd.rubro !== undefined) { patch.rubro = normalizeRubro(cmd.rubro); }
+    if (cmd.instagram !== undefined || cmd.ig !== undefined) { patch.instagram = normalizeInstagram(cmd.instagram || cmd.ig); }
+    if (cmd.score !== undefined) { patch.score = normalizeScore(cmd.score); }
+    if (cmd.contactMethod !== undefined || cmd.contact_method !== undefined) { patch.contactMethod = normalizeContactMethod(cmd.contactMethod || cmd.contact_method); }
+    if (rawBase || cmd.suggestedMessage !== undefined) { patch.baseNotes = rawBase || rawMsg; }
+    if (Object.keys(patch).length > 0) { await updateLeadEnrichFields(existing.id, cid, patch); }
+    if (cmd.suggestedMessage !== undefined || rawBase) { await updateLeadSuggestedMessage(existing.id, cid, rawMsg || rawBase); }
+    if (cmd.reminderAt !== undefined || cmd.reminderReason !== undefined) {
+      await updateLeadReminder(existing.id, cid, cmd.reminderAt !== undefined ? cmd.reminderAt : (cs ? cs.reminderAt : ''), cmd.reminderReason !== undefined ? cmd.reminderReason : (cs ? cs.reminderReason : ''));
+    }
+    await applyUpsertTagsAndNotes(existing.id, cid, cmd, cs);
+    return { leadId: existing.id, updated: 1 };
+  }
 
   if (type === 'create_lead') {
     const res = await saveLead({

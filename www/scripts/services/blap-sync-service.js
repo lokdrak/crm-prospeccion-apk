@@ -5,6 +5,7 @@ export const BLAP_RESPALDOS_SUBFOLDER = 'respaldos';
 export const LEADS_INBOX_FILENAME = 'leads_nuevos_ia.json';
 export const JARVIS_PATCH_FILENAME = 'jarvis_crm_patch.json';
 export const DEDUPE_INDEX_FILENAME = 'crm_blap_index.json';
+export const LIVE_SNAPSHOT_FILENAME = 'crm_live_snapshot.json';
 
 const HANDLE_DB_NAME = 'crm_blap_fs_handles_v1';
 const HANDLE_STORE = 'handles';

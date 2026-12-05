@@ -195,13 +195,22 @@ export function initCapacitorAndSw(onAutoSync, onFocusLead) {
   }
   checkNativePermissionsPrompt();
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') { checkNativePermissionsPrompt(); }
+    if (document.visibilityState === 'visible') {
+      checkNativePermissionsPrompt();
+    } else if (document.visibilityState === 'hidden') {
+      import('./modal-tools.js').then((m) => m.writeLiveSnapshotIfDirty()).catch(() => {});
+    }
   });
   const plugins = typeof window !== 'undefined' && window.Capacitor ? window.Capacitor.Plugins : null;
   if (!plugins) { return; }
   if (plugins.App && typeof plugins.App.addListener === 'function') {
     plugins.App.addListener('appUrlOpen', (ev) => {
       if (ev && String(ev.url ? ev.url : '').startsWith('crmblap://autosync') && onAutoSync) { onAutoSync(); }
+    });
+    plugins.App.addListener('appStateChange', (state) => {
+      if (state && state.isActive === false) {
+        import('./modal-tools.js').then((m) => m.writeLiveSnapshotIfDirty()).catch(() => {});
+      }
     });
   }
   if (plugins.LocalNotifications && typeof plugins.LocalNotifications.addListener === 'function') {

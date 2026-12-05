@@ -1,5 +1,7 @@
 import {
   bulkInsertLeads,
+  getAllLeads,
+  getAutoBackupMeta,
   mergeImportedLeads,
   resetAutoBackupCounter
 } from '../services/db-service.js';
@@ -91,22 +93,6 @@ export async function shareBackupJson(leads, feedbackEl) {
   }
 }
 
-export async function copyBackupJson(leads, feedbackEl) {
-  try {
-    const backupMod = await import('../services/backup-service.js');
-    const args = await getExportArgs(leads);
-    const res = await backupMod.copyBackupJsonToClipboard(...args);
-    resetAutoBackupCounter();
-    showModalFeedback(
-      feedbackEl,
-      'JSON copiado al portapapeles (' + res.leadsCount + ' contactos). Pégalo en Notas o WhatsApp.',
-      false
-    );
-  } catch (error) {
-    showModalFeedback(feedbackEl, error && error.message ? error.message : 'No se pudo copiar el JSON.', true);
-  }
-}
-
 export async function importBackupJson(file, feedbackEl, onComplete) {
   if (!file) {
     return;
@@ -149,41 +135,6 @@ export async function importBackupJson(file, feedbackEl, onComplete) {
   }
 }
 
-export async function exportDedupeIndexJson(leads, feedbackEl) {
-  try {
-    const dedupeMod = await import('../services/dedupe-index-service.js');
-    const tplMod = await import('../services/template-service.js');
-    const res = await dedupeMod.downloadDedupeIndexFile(leads, tplMod.getActiveCampaignId());
-    const loc = res && res.displayPath ? res.displayPath : 'crm_blap_index.json';
-    showModalFeedback(feedbackEl, 'Índice Termux exportado (' + res.count + ' contactos): ' + loc, false);
-  } catch (error) {
-    showModalFeedback(feedbackEl, error && error.message ? error.message : 'Error al exportar índice.', true);
-  }
-}
-
-export async function importNightBatchJson(file, rubroSelectEl, feedbackEl, onComplete) {
-  if (!file) { return; }
-  try {
-    const rawText = await file.text();
-    const parserMod = await import('../services/bulk-parser.js');
-    const tplMod = await import('../services/template-service.js');
-    const defaultRubro = rubroSelectEl ? rubroSelectEl.value : '';
-    const parsedList = parserMod.parseNightBatchJson(rawText, defaultRubro);
-    if (parsedList.length === 0) {
-      showModalFeedback(feedbackEl, 'El archivo JSON no contiene prospectos válidos.', true);
-      return;
-    }
-    const stats = await bulkInsertLeads(parsedList, {
-      defaultCampaignId: tplMod.getActiveCampaignId()
-    });
-    if (onComplete) { await onComplete(); }
-    const extra = stats.skipped > 0 ? ' (' + stats.skipped + ' duplicados omitidos).' : '.';
-    showModalFeedback(feedbackEl, 'Buzón nocturno: ' + stats.added + ' prospectos agregados' + extra, false);
-  } catch (error) {
-    showModalFeedback(feedbackEl, error && error.message ? error.message : 'Error al leer el lote JSON.', true);
-  }
-}
-
 export async function importBulkLeads(textareaEl, rubroSelectEl, feedbackEl, onComplete) {
   const parserMod = await import('../services/bulk-parser.js');
   const tplMod = await import('../services/template-service.js');
@@ -208,40 +159,30 @@ export async function importBulkLeads(textareaEl, rubroSelectEl, feedbackEl, onC
   showModalFeedback(feedbackEl, 'Se agregaron ' + stats.added + ' prospectos a esta campaña' + extra, false);
 }
 
-export async function linkWebBlapSyncFolder(feedbackEl) {
-  try {
-    const syncMod = await import('../services/blap-sync-service.js');
-    await syncMod.linkWebBlapDirectory();
-    showModalFeedback(feedbackEl, 'Carpeta Documents/BLAP-Sync/ y respaldos/ vinculada correctamente.', false);
-  } catch (error) {
-    if (error && error.name === 'AbortError') { return; }
-    showModalFeedback(feedbackEl, error && error.message ? error.message : 'No se pudo vincular la carpeta.', true);
-  }
+let lastSnapshotWriteAt = 0;
+
+export async function writeLiveSnapshot(freshLeads) {
+  const leads = Array.isArray(freshLeads) ? freshLeads : await getAllLeads();
+  const syncMod = await import('../services/blap-sync-service.js');
+  const backupMod = await import('../services/backup-service.js');
+  const dedupeMod = await import('../services/dedupe-index-service.js');
+  const tplMod = await import('../services/template-service.js');
+  const args = await getExportArgs(leads);
+  const payload = backupMod.buildBackupPayload(...args);
+  await syncMod.writeBlapSyncFile(syncMod.LIVE_SNAPSHOT_FILENAME, JSON.stringify(payload), { promptIfMissing: false });
+  await dedupeMod.downloadDedupeIndexFile(leads, tplMod.getActiveCampaignId());
+  lastSnapshotWriteAt = Date.now();
+  return leads;
 }
 
-export async function syncNightBatchFromBlap(rubroSelectEl, feedbackEl, onComplete) {
-  try {
-    const syncMod = await import('../services/blap-sync-service.js');
-    const fileRes = await syncMod.readBlapSyncFile(syncMod.LEADS_INBOX_FILENAME, { promptIfMissing: true });
-    if (!fileRes || !fileRes.text) {
-      showModalFeedback(feedbackEl, 'No se encontró Documents/BLAP-Sync/' + syncMod.LEADS_INBOX_FILENAME + '.', true);
-      return;
-    }
-    const parserMod = await import('../services/bulk-parser.js');
-    const tplMod = await import('../services/template-service.js');
-    const defaultRubro = rubroSelectEl ? rubroSelectEl.value : '';
-    const parsedList = parserMod.parseNightBatchJson(fileRes.text, defaultRubro);
-    if (parsedList.length === 0) {
-      showModalFeedback(feedbackEl, 'El archivo leads_nuevos_ia.json no contiene prospectos válidos.', true);
-      return;
-    }
-    const stats = await bulkInsertLeads(parsedList, { defaultCampaignId: tplMod.getActiveCampaignId() });
-    if (onComplete) { await onComplete(); }
-    const extra = stats.skipped > 0 ? ' (' + stats.skipped + ' duplicados omitidos).' : '.';
-    showModalFeedback(feedbackEl, 'BLAP-Sync: ' + stats.added + ' prospectos agregados' + extra, false);
-  } catch (error) {
-    showModalFeedback(feedbackEl, error && error.message ? error.message : 'Error al sincronizar leads_nuevos_ia.json.', true);
-  }
+export async function writeLiveSnapshotIfDirty() {
+  const waMod = await import('../services/whatsapp-service.js');
+  if (!waMod.isCapacitorNative()) { return false; }
+  if ((Date.now() - lastSnapshotWriteAt) < 5000) { return false; }
+  const meta = getAutoBackupMeta();
+  if (!(meta && meta.changesSinceExport > 0)) { return false; }
+  await writeLiveSnapshot();
+  return true;
 }
 
 async function processJarvisPatchText(rawText, onComplete) {
@@ -289,20 +230,10 @@ export async function applyJarvisPatchFromBlap(feedbackEl, onComplete) {
     const res = await processJarvisPatchText(fileRes.text, onComplete);
     await syncMod.archiveBlapSyncFile(syncMod.JARVIS_PATCH_FILENAME, fileRes);
     await writeJarvisReceipt(syncMod, res);
+    await writeLiveSnapshot().catch(() => {});
     showModalFeedback(feedbackEl, 'Parche Jarvis aplicado: ' + formatPatchSummary(res) + ' (' + res.skipped + ' omitidos).', false);
   } catch (error) {
     showModalFeedback(feedbackEl, error && error.message ? error.message : 'Error al aplicar jarvis_crm_patch.json.', true);
-  }
-}
-
-export async function importJarvisPatchFile(file, feedbackEl, onComplete) {
-  if (!file) { return; }
-  try {
-    const rawText = await file.text();
-    const res = await processJarvisPatchText(rawText, onComplete);
-    showModalFeedback(feedbackEl, 'Parche Jarvis aplicado: ' + res.totalChanges + ' cambios (' + res.skipped + ' omitidos).', false);
-  } catch (error) {
-    showModalFeedback(feedbackEl, error && error.message ? error.message : 'Error al leer el parche JSON.', true);
   }
 }
 
@@ -327,30 +258,10 @@ export async function runSilentCapacitorAutoSync(onComplete) {
   autoSyncRunning = true;
   try {
     const syncMod = await import('../services/blap-sync-service.js');
-    let leadsAdded = 0;
     let patchChanges = 0;
     let patchDiscarded = 0;
     let forceBackup = false;
     let campaignChanged = false;
-
-    const leadsFile = await syncMod.readBlapSyncFile(syncMod.LEADS_INBOX_FILENAME);
-    if (leadsFile && leadsFile.permissionError) {
-      if (!permissionToastShown) {
-        permissionToastShown = true;
-        showAppToast('Sin permiso en BLAP-Sync. Activa "Acceso a todos los archivos" para CRM BLAP en Ajustes.', true);
-      }
-      return;
-    }
-    if (leadsFile && leadsFile.text) {
-      const parserMod = await import('../services/bulk-parser.js');
-      const tplMod = await import('../services/template-service.js');
-      const parsedList = parserMod.parseNightBatchJson(leadsFile.text, '');
-      if (parsedList.length > 0) {
-        const stats = await bulkInsertLeads(parsedList, { defaultCampaignId: tplMod.getActiveCampaignId() });
-        leadsAdded = stats.added;
-      }
-      await syncMod.archiveBlapSyncFile(syncMod.LEADS_INBOX_FILENAME, leadsFile);
-    }
 
     const patchFile = await syncMod.readBlapSyncFile(syncMod.JARVIS_PATCH_FILENAME);
     if (patchFile && patchFile.permissionError) {
@@ -371,19 +282,14 @@ export async function runSilentCapacitorAutoSync(onComplete) {
       await writeJarvisReceipt(syncMod, patchRes);
     }
 
-    if (leadsAdded > 0 || patchChanges > 0 || forceBackup || campaignChanged) {
+    if (patchChanges > 0 || forceBackup || campaignChanged) {
       if (onComplete) { await onComplete(); }
-      const { getAllLeads } = await import('../services/db-service.js');
-      const dedupeMod = await import('../services/dedupe-index-service.js');
       const backupMod = await import('../services/backup-service.js');
-      const tplMod = await import('../services/template-service.js');
-      const freshLeads = await getAllLeads();
-      await dedupeMod.downloadDedupeIndexFile(freshLeads, tplMod.getActiveCampaignId());
+      const freshLeads = await writeLiveSnapshot();
       const args = await getExportArgs(freshLeads);
       await backupMod.downloadBackupFile(...args);
       resetAutoBackupCounter();
       const parts = [];
-      if (leadsAdded > 0) { parts.push(leadsAdded + ' leads nuevos'); }
       if (patchChanges > 0) {
         const discTxt = patchDiscarded > 0 ? ' (' + patchDiscarded + ' descartados)' : '';
         parts.push(patchChanges + ' cambios' + discTxt);
